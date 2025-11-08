@@ -1,6 +1,9 @@
 import Fastify from 'fastify';
 import { Queue } from 'bullmq';
 import { randomUUID } from 'crypto';
+import websocketPlugin from '@fastify/websocket';
+import { WebSocket } from 'ws'; 
+import Redis from 'ioredis';
 import dotenv from 'dotenv';
 dotenv.config();
 
