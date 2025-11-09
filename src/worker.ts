@@ -22,6 +22,11 @@ publisher.on('error', (err: any) => {
     console.error('[WORKER] Redis connection error:', err);
 });
 
+// Initialize DEX router globally (singleton pattern)
+// Since MockDexRouter methods are stateless, we can reuse a single instance
+// across all job processing, reducing memory allocation overhead
+const router = new MockDexRouter();
+
 console.log("Worker process started.");
 
 const orderWorker = new Worker('orderqueue', async job => {
@@ -35,8 +40,6 @@ const orderWorker = new Worker('orderqueue', async job => {
   // Give the WebSocket client a moment to connect and subscribe
   console.log(`[${orderId}] Waiting for WebSocket client to connect...`);
   await new Promise(res => setTimeout(res, 10000)); // Wait 10 seconds
-  
-  const router = new MockDexRouter();
 
   // STAGE 1: ROUTING
   // Announce that we are starting the routing process.
