@@ -7,7 +7,18 @@ const IORedis = require("ioredis");
 
 // Create a Redis client dedicated to publishing status updates.
 const publisher = new IORedis({
+    host: 'localhost',
+    port: 6379,
     maxRetriesPerRequest: null
+});
+
+// Add connection event listeners
+publisher.on('connect', () => {
+    console.log('[WORKER] Connected to Redis successfully!');
+});
+
+publisher.on('error', (err: any) => {
+    console.error('[WORKER] Redis connection error:', err);
 });
 
 console.log("Worker process started.");
@@ -19,6 +30,10 @@ const orderWorker = new Worker('orderqueue', async job => {
 
   console.log(`----------------------------------------------------`);
   console.log(`[${orderId}] Processing order: Swap ${amount} ${tokenIn} for ${tokenOut}`);
+  
+  // Give the WebSocket client a moment to connect and subscribe
+  console.log(`[${orderId}] Waiting for WebSocket client to connect...`);
+  await new Promise(res => setTimeout(res, 10000)); // Wait 10 seconds
   
   const router = new MockDexRouter();
 

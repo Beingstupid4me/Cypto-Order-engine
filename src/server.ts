@@ -23,6 +23,19 @@ const orderQueue = new Queue('orderqueue', {
 // Create a Redis subscriber to listen for order updates from the worker
 const redisSubscriber = new IORedis({ host: 'localhost', port: 6379 });
 
+// Add connection event listeners
+redisSubscriber.on('connect', () => {
+    console.log('[SERVER] Redis subscriber connected successfully!');
+});
+
+redisSubscriber.on('ready', () => {
+    console.log('[SERVER] Redis subscriber is ready!');
+});
+
+redisSubscriber.on('error', (err: any) => {
+    console.error('[SERVER] Redis subscriber error:', err);
+});
+
 const activeConnections = new Map<string, WebSocket>();
 
 server.get('/', async (request, reply) => {
@@ -95,6 +108,9 @@ server.register(async function (fastify) {
 
 // Listen for messages from Redis and forward them to the appropriate WebSocket client
 redisSubscriber.on('message', (channel: string, message: string) => {
+    console.log(`[REDIS] Received message on channel: ${channel}`);
+    console.log(`[REDIS] Message content: ${message}`);
+    
     try {
         // Extract orderId from channel name (format: "order-updates:orderId")
         const parts = channel.split(':');
@@ -111,10 +127,14 @@ redisSubscriber.on('message', (channel: string, message: string) => {
         
         // Find the correct WebSocket connection for this orderId
         const socket = activeConnections.get(orderId);
+        
+        console.log(`[REDIS] Socket exists: ${!!socket}, Socket state: ${socket?.readyState}`);
 
         if (socket && socket.readyState === socket.OPEN) {
             // Send the update to the client
-            socket.send(JSON.stringify({ orderId, ...update }));
+            const payload = JSON.stringify({ orderId, ...update });
+            console.log(`[REDIS] Sending to client: ${payload}`);
+            socket.send(payload);
             server.log.info(`[${orderId}] Sent status update to client: ${update.status}`);
 
             // If the order is finished, we can close the connection.
