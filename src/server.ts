@@ -2,7 +2,7 @@ import Fastify from 'fastify';
 import { Queue } from 'bullmq';
 import { randomUUID } from 'crypto';
 import websocketPlugin from '@fastify/websocket';
-import Redis from 'ioredis';
+import { WebSocket } from 'ws';
 import dotenv from 'dotenv';
 dotenv.config();
 
@@ -16,66 +16,59 @@ const orderQueue = new Queue('orderqueue', {
     }
 });
 
-const redisSubscriber = new Redis({ host: 'localhost', port: 6379 });
-const activeConnections: Map<string, any> = new Map();
-
+const activeConnections = new Map<string, WebSocket>();
 
 server.get('/', async (request, reply) => {
   return { status : 200, message: 'Server is running!' };
 });
 
-server.register(async function (fastify) {
-    fastify.post('/api/order/execute', { websocket: true }, (connection, req) => {
-        const orderId = randomUUID();
-        const orderData = req.body as Record<string, unknown>;
-
-        activeConnections.set(orderId, connection);
-        server.log.info(`[${orderId}] WebSocket connection established.`);
-        // Clean up when connection closes
-        connection.on('close', () => {
-            activeConnections.delete(orderId);
-            server.log.info(`[${orderId}] WebSocket connection closed.`);
-        });
-        
-        connection.send(JSON.stringify({ orderId, status: 'pending' }));
-
-        orderQueue.add('market-order', { orderId, ...orderData });
-        server.log.info(`[${orderId}] Order added to the queue.`);
-    });
-});
-
-// This listens for messages published by the worker.
-redisSubscriber.subscribe('order-updates', (err: string | null) => {
-    if (err) {
-        server.log.error('Failed to subscribe to Redis channel: ' + err);
-    } else {
-        server.log.info('Subscribed to order-updates channel.');
-    }
-});
-
-// This is the message handler. It triggers every time the worker publishes an update.
-redisSubscriber.on('message', (channel:string, message:string) => {
+server.post('/api/order/execute', async (request, reply) => {
     try {
-        server.log.info({ channel, message }, `Received message from Redis`);
-        const update = JSON.parse(message);
-        const { orderId, status, data } = update;
+        const orderId = randomUUID();
+        const orderData = request.body as Record<string, unknown>;
 
-        // Find the correct WebSocket connection for this orderId
-        const connection = activeConnections.get(orderId);
-
-        if (connection) {
-            // Send the update to the client
-            connection.send(JSON.stringify({ orderId, status, data }));
-            server.log.info(`[${orderId}] Sent status update to client: ${status}`);
-
-            // If the order is finished, we can close the connection.
-            if (status === 'confirmed' || status === 'failed') {
-                connection.close();
-            }
+        if (!orderData.tokenIn || !orderData.tokenOut || !orderData.amount) {
+            return reply.status(400).send({ message: "Invalid order data. Required fields: tokenIn, tokenOut, amount" });
         }
+
+        await orderQueue.add('market-queue', { orderId, ...orderData });
+        
+        server.log.info(`[${orderId}] Order successfully added to the queue via POST.`);
+
+        // Immediately return the orderId. This fulfills the "Initial POST returns orderId" requirement.
+        return reply.status(201).send({ orderId });
+
     } catch (error) {
-        server.log.error('Error processing message from Redis: ' + error);
+        server.log.error(error, "Failed to add order to the queue");
+        return reply.status(500).send({ message: 'Internal Server Error' });
     }
+});
+
+
+server.register(async function (fastify) {
+    fastify.get('/api/order/status', { websocket: true }, (socket, request) => {
+        const orderId = (request.query as any)?.orderId;
+        
+        if (!orderId) {
+            server.log.warn("Closing connection: Client connected without an orderId.");
+            socket.send(JSON.stringify({ error: "orderId is required" }));
+            socket.close();
+            return;
+        }
+
+        server.log.info(`[${orderId}] WebSocket client connected.`);
+        
+        // Store the connection so the worker can send updates to it later.
+        activeConnections.set(orderId, socket as WebSocket);
+        
+        socket.send(JSON.stringify({ orderId, status: "subscribed", message: "You are now subscribed to order status updates." }));
+
+        // When the client disconnects, remove them from our map to prevent memory leaks.
+        socket.on('close', () => {
+            activeConnections.delete(orderId);
+            server.log.info(`[${orderId}] WebSocket client disconnected.`);
+        });
+    });
 });
 
 
